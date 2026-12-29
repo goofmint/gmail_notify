@@ -1,5 +1,6 @@
 import { accountHomeUrl } from '../shared/accountUrl';
 import { GMAIL_LOGIN_URL, ICLOUD_MAIL_URL } from '../shared/constants';
+import type { MailAction, MailActionTarget } from '../shared/messages';
 import type { AccountState, CheckResult, MailItem, Provider } from '../shared/types';
 
 // ポップアップの描画。chrome API は使わず、タブを開く処理は onOpenUrl で呼び出し元に任せる。
@@ -74,35 +75,82 @@ function renderHeading(doc: Document, account: AccountState, onOpenUrl: (url: st
   return heading;
 }
 
-function renderMail(doc: Document, item: MailItem, onOpenUrl: (url: string) => void): HTMLLIElement {
+type MailActions = {
+  disabled: boolean;
+  apply: (action: MailAction, targets: MailActionTarget[]) => void;
+};
+
+const ACTION_LABELS: Record<MailAction, string> = { 'mark-read': '既読にする', archive: 'アーカイブ' };
+
+function renderActions(
+  doc: Document,
+  actions: MailActions,
+  targets: MailActionTarget[],
+  scope: string,
+  bulk = false,
+): HTMLElement {
+  const group = doc.createElement('div');
+  group.className = bulk ? 'mail-actions bulk-actions' : 'mail-actions';
+  if (bulk) {
+    group.append(textElement(doc, 'span', 'muted', scope));
+  }
+  for (const action of ['mark-read', 'archive'] as const) {
+    const label = `${scope}を${ACTION_LABELS[action]}`;
+    const button = doc.createElement('button');
+    button.type = 'button';
+    button.className = 'mail-action';
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.disabled = actions.disabled;
+    const icon = textElement(doc, 'span', `action-icon icon-${action}`, '');
+    icon.setAttribute('aria-hidden', 'true');
+    button.append(icon);
+    button.addEventListener('click', () => actions.apply(action, targets));
+    group.append(button);
+  }
+  return group;
+}
+
+function renderMail(
+  doc: Document,
+  item: MailItem,
+  onOpenUrl: (url: string) => void,
+  actions: MailActions | undefined,
+  target: MailActionTarget | null,
+): HTMLLIElement {
   const row = doc.createElement('li');
   row.className = 'mail';
-  row.setAttribute('role', 'button');
-  row.tabIndex = 0;
 
-  const top = doc.createElement('div');
+  const open = doc.createElement('button');
+  open.type = 'button';
+  open.className = 'mail-open';
+
+  const top = doc.createElement('span');
   top.className = 'row';
   top.append(textElement(doc, 'span', 'from', item.from), textElement(doc, 'span', 'date', formatDate(item.date)));
-  row.append(top, textElement(doc, 'div', 'subject', item.subject), textElement(doc, 'div', 'snippet', item.snippet));
-
-  row.addEventListener('click', () => {
-    onOpenUrl(item.openUrl);
-  });
-  // role="button" なので、WAI-ARIA の button パターンに合わせて Enter と Space で開く。Space はページのスクロールを止める。
-  // キーを押し続けると keydown が繰り返されるため、繰り返し分では開かない（タブが複数開くのを防ぐ）。
-  row.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      if (event.repeat) {
-        return;
-      }
-      onOpenUrl(item.openUrl);
-    }
-  });
+  open.append(top, textElement(doc, 'span', 'subject', item.subject), textElement(doc, 'span', 'snippet', item.snippet));
+  open.addEventListener('click', () => onOpenUrl(item.openUrl));
+  row.append(open);
+  if (actions !== undefined && target !== null) {
+    row.append(renderActions(doc, actions, [{ ...target, ids: [item.id] }], 'このメール'));
+  }
   return row;
 }
 
-function renderBody(doc: Document, account: AccountState, onOpenUrl: (url: string) => void): HTMLElement[] {
+function actionTarget(account: AccountState): MailActionTarget | null {
+  if (account.status !== 'ok' || account.email === null || account.unreadCount === 0 || account.items.length === 0) {
+    return null;
+  }
+  return { accountKey: account.accountKey, email: account.email, ids: account.items.map((item) => item.id) };
+}
+
+function renderBody(
+  doc: Document,
+  account: AccountState,
+  onOpenUrl: (url: string) => void,
+  actions: MailActions | undefined,
+  target: MailActionTarget | null,
+): HTMLElement[] {
   switch (account.status) {
     case 'ok': {
       if (account.unreadCount === 0) {
@@ -113,7 +161,7 @@ function renderBody(doc: Document, account: AccountState, onOpenUrl: (url: strin
         return [];
       }
       const list = doc.createElement('ul');
-      list.append(...account.items.map((item) => renderMail(doc, item, onOpenUrl)));
+      list.append(...account.items.map((item) => renderMail(doc, item, onOpenUrl, actions, target)));
       return [list];
     }
     case 'signedOut': {
@@ -139,6 +187,7 @@ export function renderAccounts(
   container: HTMLElement,
   result: CheckResult | null,
   onOpenUrl: (url: string) => void,
+  actions?: MailActions,
 ): void {
   const doc = container.ownerDocument;
   container.replaceChildren();
@@ -146,10 +195,15 @@ export function renderAccounts(
     container.append(textElement(doc, 'p', null, POPUP_TEXT.noResult));
     return;
   }
+  const targets = result.accounts.flatMap((account) => actionTarget(account) ?? []);
+  if (actions !== undefined && targets.length > 0) {
+    const count = targets.reduce((sum, target) => sum + target.ids.length, 0);
+    container.append(renderActions(doc, actions, targets, `表示中の ${count} 件`, true));
+  }
   for (const account of result.accounts) {
     const section = doc.createElement('section');
     section.className = `account status-${account.status}`;
-    section.append(renderHeading(doc, account, onOpenUrl), ...renderBody(doc, account, onOpenUrl));
+    section.append(renderHeading(doc, account, onOpenUrl), ...renderBody(doc, account, onOpenUrl, actions, actionTarget(account)));
     container.append(section);
   }
 }

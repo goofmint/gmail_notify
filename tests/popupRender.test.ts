@@ -161,8 +161,7 @@ describe('renderAccounts', () => {
     const item = mail();
     renderAccounts(container, result([account({ unreadCount: 1, items: [item] })]), onOpenUrl);
     const row = firstSection().querySelector<HTMLElement>('ul > li.mail');
-    expect(row?.getAttribute('role')).toBe('button');
-    expect(row?.tabIndex).toBe(0);
+    expect(row?.querySelector('.mail-open')?.tagName).toBe('BUTTON');
     expect(row?.querySelector('.from')?.textContent).toBe('山田太郎');
     expect(row?.querySelector('.subject')?.textContent).toBe('会議の件');
     expect(row?.querySelector('.snippet')?.textContent).toBe('明日の会議について');
@@ -181,34 +180,33 @@ describe('renderAccounts', () => {
     expect(section.querySelector('h2 .count')?.textContent).toBe('5');
   });
 
-  it('行のクリックと Enter キーで openUrl を渡す', () => {
+  it('メールを開くボタンはそのメールの URL を渡す', () => {
     const item = mail();
     renderAccounts(container, result([account({ unreadCount: 1, items: [item] })]), onOpenUrl);
-    const row = firstSection().querySelector<HTMLElement>('li.mail');
-    row?.click();
-    row?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    row?.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }));
-    expect(onOpenUrl.mock.calls).toEqual([[item.openUrl], [item.openUrl]]);
-  });
-
-  it('行で Space キーを押したら openUrl を渡し、スクロールを止める', () => {
-    const item = mail();
-    renderAccounts(container, result([account({ unreadCount: 1, items: [item] })]), onOpenUrl);
-    const row = firstSection().querySelector<HTMLElement>('li.mail');
-    const event = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
-    row?.dispatchEvent(event);
-    expect(event.defaultPrevented).toBe(true);
+    firstSection().querySelector<HTMLButtonElement>('.mail-open')?.click();
     expect(onOpenUrl).toHaveBeenCalledExactlyOnceWith(item.openUrl);
   });
 
-  it('キーの長押しで繰り返される keydown では openUrl を渡さず、スクロールだけ止める', () => {
-    const item = mail();
-    renderAccounts(container, result([account({ unreadCount: 1, items: [item] })]), onOpenUrl);
-    const row = firstSection().querySelector<HTMLElement>('li.mail');
-    const event = new KeyboardEvent('keydown', { key: ' ', repeat: true, bubbles: true, cancelable: true });
-    row?.dispatchEvent(event);
-    row?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true }));
-    expect(event.defaultPrevented).toBe(true);
+  it('一括操作は表示中の全アカウントを対象にし、個別操作は選んだ行だけを対象にする', () => {
+    const apply = vi.fn();
+    const gmail = account({ unreadCount: 22, items: [mail()] });
+    const icloud = account({
+      provider: 'icloud', accountKey: 'icloud', email: 'i@icloud.com', unreadCount: 1,
+      items: [mail({ provider: 'icloud', accountKey: 'icloud', id: 'thread-1' })],
+    });
+    renderAccounts(container, result([gmail, icloud]), onOpenUrl, { disabled: false, apply });
+    const [bulkRead, bulkArchive] = container.querySelectorAll<HTMLButtonElement>('.bulk-actions button');
+    expect(bulkRead?.getAttribute('aria-label')).toBe('表示中の 2 件を既読にする');
+    bulkArchive?.click();
+    expect(apply).toHaveBeenLastCalledWith('archive', [
+      { accountKey: gmail.accountKey, email: gmail.email, ids: gmail.items.map((item) => item.id) },
+      { accountKey: icloud.accountKey, email: icloud.email, ids: ['thread-1'] },
+    ]);
+
+    sections()[1]?.querySelector<HTMLButtonElement>('.mail-action')?.click();
+    expect(apply).toHaveBeenLastCalledWith('mark-read', [
+      { accountKey: icloud.accountKey, email: icloud.email, ids: ['thread-1'] },
+    ]);
     expect(onOpenUrl).not.toHaveBeenCalled();
   });
 

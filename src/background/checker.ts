@@ -1,7 +1,8 @@
 import { discoverGmailAccounts } from '../providers/gmail';
 import { fetchIcloudState } from '../providers/icloud';
+import type { MailActionTarget } from '../shared/messages';
 import { loadSettings } from '../shared/settings';
-import { loadSeenIds, saveResult, saveSeenIds } from '../shared/storage';
+import { loadResult, loadSeenIds, saveResult, saveSeenIds } from '../shared/storage';
 import type { AccountState, Provider } from '../shared/types';
 import { updateBadge } from './badge';
 import { detectNewMail, nextSeenIds } from './diff';
@@ -12,6 +13,57 @@ type ProviderTask = { provider: Provider; accountKey: string; run: () => Promise
 
 /** 実行中の runCheck。同時に複数のチェックが動かないよう、呼び出し元で共有する。 */
 let inFlight: Promise<void> | null = null;
+
+/** チェックとメール操作による保存・バッジ更新を直列化する。 */
+let resultQueue = Promise.resolve();
+
+function updateResult(run: () => Promise<void>): Promise<void> {
+  const next = resultQueue.then(run);
+  resultQueue = next.catch(() => undefined);
+  return next;
+}
+
+// Gmail の未読フィードなどに操作前の結果が残る間は、操作済みの行の再表示を抑える。
+const ACTION_GRACE_MS = 60_000;
+const handled = new Map<string, { ids: Set<string>; expires: number }>();
+const accountIdentity = (accountKey: string, email: string | null): string =>
+  JSON.stringify([accountKey, email?.toLowerCase()]);
+
+function hideHandled(accounts: AccountState[]): AccountState[] {
+  const now = Date.now();
+  for (const [key, entry] of handled) {
+    if (entry.expires <= now) {
+      handled.delete(key);
+    }
+  }
+  return accounts.map((account) => {
+    const entry = handled.get(accountIdentity(account.accountKey, account.email));
+    if (entry === undefined) {
+      return account;
+    }
+    const items = account.items.filter((item) => !entry.ids.has(item.id));
+    const unreadCount = Math.max(items.length, account.unreadCount - (account.items.length - items.length));
+    return { ...account, items, unreadCount };
+  });
+}
+
+export function recordMailActions(targets: MailActionTarget[]): Promise<void> {
+  return updateResult(async () => {
+    for (const { accountKey, email, ids } of targets) {
+      const key = accountIdentity(accountKey, email);
+      const now = Date.now();
+      const entry = handled.get(key);
+      const previous = entry !== undefined && entry.expires > now ? entry.ids : [];
+      handled.set(key, { ids: new Set([...previous, ...ids]), expires: now + ACTION_GRACE_MS });
+    }
+    const result = await loadResult();
+    if (result !== null) {
+      const accounts = hideHandled(result.accounts);
+      await saveResult({ ...result, accounts });
+      await updateBadge(accounts);
+    }
+  });
+}
 
 /** reject されたプロバイダを、1 件の error アカウントにする。 */
 function rejectedAccount(task: ProviderTask, errorMessage: string): AccountState {
@@ -64,16 +116,19 @@ async function check(): Promise<void> {
   if (settings.icloudEnabled) {
     tasks.push({ provider: 'icloud', accountKey: 'icloud', run: async () => [await fetchIcloudState()] });
   }
-  const accounts = excludeIgnoredAccounts(await collectAccounts(tasks), settings.ignoreUnreachableAccounts);
+  const fetched = excludeIgnoredAccounts(await collectAccounts(tasks), settings.ignoreUnreachableAccounts);
 
-  const prevSeen = await loadSeenIds();
-  const groups = detectNewMail(prevSeen, accounts);
-  await saveSeenIds(nextSeenIds(prevSeen, accounts));
-  await saveResult({ checkedAt: new Date().toISOString(), accounts });
-  await updateBadge(accounts);
-  if (settings.notificationsEnabled && groups.length > 0) {
-    await notifyNewMail(groups);
-  }
+  await updateResult(async () => {
+    const accounts = hideHandled(fetched);
+    const prevSeen = await loadSeenIds();
+    const groups = detectNewMail(prevSeen, accounts);
+    await saveSeenIds(nextSeenIds(prevSeen, fetched));
+    await saveResult({ checkedAt: new Date().toISOString(), accounts });
+    await updateBadge(accounts);
+    if (settings.notificationsEnabled && groups.length > 0) {
+      await notifyNewMail(groups);
+    }
+  });
 }
 
 /** 実行中のチェックが完了したら、最新の設定でもう一度チェックするか。設定変更が実行中のチェックに追い越されないようにする。 */

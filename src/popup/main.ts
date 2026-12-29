@@ -1,6 +1,6 @@
 import { STORAGE_KEYS } from '../shared/constants';
 import { getElement } from '../shared/dom';
-import type { CheckNowMessage, CheckNowResponse } from '../shared/messages';
+import type { CheckNowMessage, CheckNowResponse, MailActionMessage, MailActionResponse } from '../shared/messages';
 import { loadResult } from '../shared/storage';
 import { startPopup } from './controller';
 
@@ -9,6 +9,7 @@ const checkNowMessage: CheckNowMessage = { type: 'check-now' };
 startPopup({
   loadResult,
   sendCheckNow: () => chrome.runtime.sendMessage<CheckNowMessage, CheckNowResponse>(checkNowMessage),
+  sendMailAction: (message) => chrome.runtime.sendMessage<MailActionMessage, MailActionResponse>(message),
   openUrl: async (url) => {
     await chrome.tabs.create({ url });
   },

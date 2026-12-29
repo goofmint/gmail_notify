@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { runCheck } from '../src/background/checker';
+import { recordMailActions, runCheck } from '../src/background/checker';
 import type { NewMailGroup } from '../src/background/diff';
 import type { AccountState, CheckResult, MailItem, SeenIds, Settings } from '../src/shared/types';
 
@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   discoverGmailAccounts: vi.fn<() => Promise<AccountState[]>>(),
   fetchIcloudState: vi.fn<() => Promise<AccountState>>(),
   loadSettings: vi.fn<() => Promise<Settings>>(),
+  loadResult: vi.fn<() => Promise<CheckResult | null>>(),
   loadSeenIds: vi.fn<() => Promise<SeenIds | null>>(),
   saveSeenIds: vi.fn<(seenIds: SeenIds) => Promise<void>>(),
   saveResult: vi.fn<(result: CheckResult) => Promise<void>>(),
@@ -19,6 +20,7 @@ vi.mock('../src/providers/gmail', () => ({ discoverGmailAccounts: mocks.discover
 vi.mock('../src/providers/icloud', () => ({ fetchIcloudState: mocks.fetchIcloudState }));
 vi.mock('../src/shared/settings', () => ({ loadSettings: mocks.loadSettings }));
 vi.mock('../src/shared/storage', () => ({
+  loadResult: mocks.loadResult,
   loadSeenIds: mocks.loadSeenIds,
   saveSeenIds: mocks.saveSeenIds,
   saveResult: mocks.saveResult,
@@ -119,6 +121,25 @@ describe('runCheck', () => {
       accounts: [gmail0, gmail1, icloud],
     });
     expect(mocks.updateBadge).toHaveBeenCalledWith([gmail0, gmail1, icloud]);
+  });
+
+  it('操作直後に古いチェック結果が返っても処理済みの行と未読数を戻さない', async () => {
+    const account = okAccount('gmail:u/2', ['old', 'remaining']);
+    const checkedAt = '2026-10-20T00:00:00.000Z';
+    mocks.loadResult.mockResolvedValue({ checkedAt, accounts: [account] });
+    mocks.loadSeenIds.mockResolvedValue({ [account.accountKey]: ['old', 'remaining'] });
+    const gmail = deferred<AccountState[]>();
+    mocks.discoverGmailAccounts.mockReturnValue(gmail.promise);
+    const checking = runCheck();
+    await vi.waitFor(() => expect(mocks.discoverGmailAccounts).toHaveBeenCalled());
+    await recordMailActions([{ accountKey: account.accountKey, email: account.email ?? '', ids: ['old'] }]);
+    gmail.resolve([account]);
+    await checking;
+
+    const updated = okAccount(account.accountKey, ['remaining']);
+    expect(mocks.saveResult).toHaveBeenNthCalledWith(1, { checkedAt, accounts: [updated] });
+    expect(mocks.saveResult).toHaveBeenNthCalledWith(2, { checkedAt: expect.any(String), accounts: [updated, icloud] });
+    expect(mocks.updateBadge).toHaveBeenLastCalledWith([updated, icloud]);
   });
 
   it('一方のプロバイダが reject したら error アカウントにし、もう一方の結果は残す', async () => {

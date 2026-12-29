@@ -6,6 +6,7 @@ import {
   ICLOUD_ORIGIN,
   ICLOUD_VALIDATE_URL,
 } from '../shared/constants';
+import type { MailAction, MailActionTarget } from '../shared/messages';
 import type { AccountState, AccountStatus, MailItem } from '../shared/types';
 import { GeqsSchema, ThreadSearchSchema, ValidateSchema, type IcloudThread } from './schemas';
 
@@ -37,12 +38,14 @@ const GEQS_QUERY_BODY = JSON.stringify({
   ],
 });
 
+const inboxSession = { folder: INBOX, modseq: null, threadmodseq: null, condstore: 1, qresync: 1, threadmode: 1 };
+
 /** thread/search の body（設計 §7.2）。 */
 const THREAD_SEARCH_BODY = JSON.stringify({
   responseType: 'THREAD_DIGEST',
   includeFolderStatus: false,
   maxResults: ICLOUD_MAX_RESULTS,
-  sessionHeaders: { folder: INBOX, modseq: null, threadmodseq: null, condstore: 1, qresync: 1, threadmode: 1 },
+  sessionHeaders: inboxSession,
 });
 
 /** 1 回の要求の結果。 */
@@ -209,4 +212,44 @@ export async function fetchIcloudState(): Promise<AccountState> {
   } catch (error) {
     return errorState(email, error instanceof Error ? error.message : String(error));
   }
+}
+
+// iCloud.com の公開クライアント（2646Build26）の thread/flag と thread/move に基づく。
+const threadActionSchema = z.object({
+  partialException: z.array(z.json()).nullish(),
+  error: z.json().nullish(),
+  errors: z.json().nullish(),
+});
+
+export async function prepareIcloudAction(
+  target: MailActionTarget,
+  action: MailAction,
+): Promise<(id: string) => Promise<void>> {
+  const validate = await postJson(ICLOUD_VALIDATE_URL, null, ValidateSchema, 'validate');
+  if (validate.kind !== 'ok' || validate.data.dsInfo.primaryEmail.toLowerCase() !== target.email.toLowerCase()) {
+    throw new Error('iCloud Mail のログイン状態を確認して、一覧を更新してください');
+  }
+  const gateway = new URL(stripPort443(validate.data.webservices.mccgateway.url));
+  if (gateway.protocol !== 'https:' || !gateway.hostname.endsWith('.icloud.com')) {
+    throw new Error('iCloud Mail の接続先が不正です');
+  }
+  const query = new URLSearchParams({ dsid: validate.data.dsInfo.dsid });
+  const path = action === 'mark-read' ? 'flag' : 'move';
+  const url = new URL(`/mailws2/v1/thread/${path}?${query}`, gateway);
+  const operation = action === 'mark-read'
+    ? { method: 'ADD', flags: ['SEEN'] }
+    : { moveMethod: 'MOVE', destFolder: 'Archive' };
+  return async (id) => {
+    const body = JSON.stringify({ ...operation, threadIds: [id], sessionHeaders: inboxSession });
+    const result = await postJson(url.href, body, threadActionSchema, `thread/${path}`);
+    if (result.kind === 'signedOut') {
+      throw new Error('iCloud Mail にログインし直してください');
+    }
+    if (result.kind === 'error') {
+      throw new Error(result.message);
+    }
+    if (result.data.partialException?.length || result.data.error || result.data.errors) {
+      throw new Error('iCloud Mail で操作の完了を確認できませんでした');
+    }
+  };
 }

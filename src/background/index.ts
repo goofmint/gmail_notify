@@ -1,8 +1,9 @@
 import * as z from 'zod';
 import { ALARM_NAME, DEFAULT_SETTINGS } from '../shared/constants';
-import type { CheckNowMessage, CheckNowResponse } from '../shared/messages';
+import type { CheckNowMessage, CheckNowResponse, MailActionMessage } from '../shared/messages';
 import { loadSettings } from '../shared/settings';
 import { runCheck } from './checker';
+import { runMailAction } from './mailActions';
 import { registerIcloudRules } from './icloudRules';
 import { handleNotificationClick } from './notifications';
 
@@ -12,6 +13,16 @@ const checkNowMessageSchema = z.object({ type: z.literal('check-now') }) satisfi
   CheckNowMessage,
   CheckNowMessage
 >;
+
+const mailActionMessageSchema = z.object({
+  type: z.literal('mail-action'),
+  action: z.enum(['mark-read', 'archive']),
+  targets: z.array(z.object({
+    accountKey: z.string().regex(/^(icloud|gmail:u\/[0-9])$/),
+    email: z.string().min(1),
+    ids: z.array(z.string().min(1)).min(1),
+  })).min(1),
+}) satisfies z.ZodType<MailActionMessage, MailActionMessage>;
 
 /** 設定のキー。storage.onChanged で設定の変更かどうかを判定する。 */
 const SETTINGS_KEYS = Object.keys(DEFAULT_SETTINGS);
@@ -83,11 +94,18 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (!checkNowMessageSchema.safeParse(message).success) {
+  if (checkNowMessageSchema.safeParse(message).success) {
+    report(handleCheckNow(sendResponse));
+    return true;
+  }
+  const action = mailActionMessageSchema.safeParse(message);
+  if (!action.success) {
     return false;
   }
-  report(handleCheckNow(sendResponse));
-  // 非同期に応答するため、チャネルを開いたままにする。
+  report(runMailAction(action.data).then((response) => {
+    sendResponse(response);
+    return runCheck({ rerunIfInFlight: true });
+  }));
   return true;
 });
 

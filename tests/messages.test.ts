@@ -17,7 +17,7 @@ describe('messages', () => {
   });
 
   it('RuntimeMessage は type で CheckNowMessage に絞り込める', () => {
-    expectTypeOf<RuntimeMessage['type']>().toEqualTypeOf<'check-now'>();
+    expectTypeOf<RuntimeMessage['type']>().toEqualTypeOf<'check-now' | 'mail-action'>();
     const message: RuntimeMessage = { type: 'check-now' };
     if (message.type === 'check-now') {
       expectTypeOf(message).toEqualTypeOf<CheckNowMessage>();

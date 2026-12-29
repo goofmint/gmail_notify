@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { startPopup, type PopupDeps, type PopupElements } from '../src/popup/controller';
-import type { CheckNowResponse } from '../src/shared/messages';
+import type { CheckNowResponse, MailActionMessage, MailActionResponse } from '../src/shared/messages';
 import type { CheckResult } from '../src/shared/types';
 
 const OPEN_URL = 'https://mail.google.com/mail/u/0/#inbox/18c0ffee';
@@ -59,6 +59,7 @@ function createElements(): PopupElements {
 
 const loadResult = vi.fn<() => Promise<CheckResult | null>>();
 const sendCheckNow = vi.fn<() => Promise<CheckNowResponse>>();
+const sendMailAction = vi.fn<(message: MailActionMessage) => Promise<MailActionResponse>>();
 const openUrl = vi.fn<(url: string) => Promise<void>>();
 const close = vi.fn<() => void>();
 const onResultChanged = vi.fn<(cb: () => void) => void>();
@@ -66,7 +67,7 @@ const onResultChanged = vi.fn<(cb: () => void) => void>();
 let elements: PopupElements;
 
 function deps(): PopupDeps {
-  return { loadResult, sendCheckNow, openUrl, close, onResultChanged, elements };
+  return { loadResult, sendCheckNow, sendMailAction, openUrl, close, onResultChanged, elements };
 }
 
 /** onResultChanged に登録されたコールバック。 */
@@ -200,6 +201,30 @@ describe('startPopup', () => {
     expect(elements.message.textContent).toBe('');
   });
 
+  it('操作中はボタンを無効にし、失敗を表示して操作ボタンを戻す', async () => {
+    loadResult.mockResolvedValue(resultWith(2));
+    const pending = deferred<MailActionResponse>();
+    sendMailAction.mockReturnValue(pending.promise);
+    await startPopup(deps());
+
+    elements.accounts.querySelector<HTMLButtonElement>('.bulk-actions button')?.click();
+    expect(sendMailAction).toHaveBeenCalledExactlyOnceWith({
+      type: 'mail-action',
+      action: 'mark-read',
+      targets: [{ accountKey: 'gmail:u/0', email: 'taro@example.com', ids: ['id0', 'id1'] }],
+    });
+    expect(elements.accounts.querySelectorAll('.mail-action:enabled')).toHaveLength(0);
+    changedCallback()();
+    await flush();
+    expect(elements.accounts.querySelectorAll('.mail-action:enabled')).toHaveLength(0);
+
+    pending.resolve({ ok: false, error: '処理に失敗しました' });
+    await flush();
+    expect(elements.message.textContent).toBe('処理に失敗しました');
+    expect(elements.accounts.querySelectorAll('.mail-action:enabled')).toHaveLength(6);
+    expect(close).not.toHaveBeenCalled();
+  });
+
   it('行をクリックしたら URL を開いてからポップアップを閉じる', async () => {
     loadResult.mockResolvedValue(resultWith(1));
     const order: string[] = [];
@@ -211,7 +236,7 @@ describe('startPopup', () => {
       order.push('close');
     });
     await startPopup(deps());
-    elements.accounts.querySelector<HTMLElement>('li.mail')?.click();
+    elements.accounts.querySelector<HTMLButtonElement>('.mail-open')?.click();
     await flush();
     expect(order).toEqual([`open:${OPEN_URL}`, 'close']);
   });
@@ -220,7 +245,7 @@ describe('startPopup', () => {
     loadResult.mockResolvedValue(resultWith(1));
     openUrl.mockRejectedValue(new Error('タブを開けない'));
     await startPopup(deps());
-    elements.accounts.querySelector<HTMLElement>('li.mail')?.click();
+    elements.accounts.querySelector<HTMLButtonElement>('.mail-open')?.click();
     await flush();
     expect(close).not.toHaveBeenCalled();
     expect(elements.message.textContent).toBe('タブを開けない');
